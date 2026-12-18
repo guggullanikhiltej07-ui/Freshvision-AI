@@ -1,0 +1,92 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-forest: #166534;
+  --color-forest-dark: #14532D;
+  --color-fresh: #22C55E;
+  --color-fresh-text: #15803D;
+  --color-lime-accent: #A3E635;
+  --color-canvas: #F8FAF7;
+  --color-surface: #FFFFFF;
+  --color-hairline: #E2E8E0;
+  --color-ink: #1F2937;
+  --color-ink-muted: #526058;
+  --color-rotten: #DC2626;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Compositor-only laser scan animation for hero visual and live camera scanner */
+@keyframes fv-scan-line {
+  0% {
+    transform: translateY(0%);
+    opacity: 0.25;
+  }
+  12% {
+    opacity: 0.95;
+  }
+  88% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateY(100%);
+    opacity: 0.25;
+  }
+}
+
+.fv-scan-track {
+  position: relative;
+  overflow: hidden;
+}
+
+.fv-scan-beam {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  animation: fv-scan-line 2.8s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fv-scan-beam {
+    animation: none;
+    transform: translateY(45%);
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+/* Smooth subtle scrollbar for dense tables */
+.fv-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.fv-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.fv-scroll::-webkit-scrollbar-thumb {
+  background: #cbd5cb;
+  border-radius: 3px;
+}
+.fv-scroll::-webkit-scrollbar-thumb:hover {
+  background: #94a394;
+}
