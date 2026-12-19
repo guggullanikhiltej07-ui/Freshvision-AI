@@ -14,19 +14,28 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { AnalyticsSummary } from '../../shared/types.ts';
-import { extractApiError, fetchAnalytics } from '../services/api.ts';
+import type { AnalyticsSummary, InspectionRecord } from '../../shared/types.ts';
+import {
+  computeQualityAssessment,
+  computeQualityGradeBuckets,
+  summarizeQualityByProduce,
+} from '../../shared/quality.ts';
+import { extractApiError, fetchAnalytics, fetchHistory } from '../services/api.ts';
 
 export function AnalyticsPage() {
   const [data, setData] = useState<AnalyticsSummary | null>(null);
+  const [records, setRecords] = useState<InspectionRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    fetchAnalytics()
-      .then((res) => {
-        if (active) setData(res);
+    Promise.all([fetchAnalytics(), fetchHistory({ limit: 100 })])
+      .then(([res, historyRes]) => {
+        if (active) {
+          setData(res);
+          setRecords(historyRes.items);
+        }
       })
       .catch((err) => {
         if (active) setError(extractApiError(err, 'Could not load analytics.'));
@@ -64,6 +73,16 @@ export function AnalyticsPage() {
     { name: 'Fresh', value: data.fresh_count, color: '#22C55E' },
     { name: 'Rotten', value: data.rotten_count, color: '#DC2626' },
   ].filter((d) => d.value > 0);
+
+  const produceQuality = summarizeQualityByProduce(records);
+  const gradeBuckets = computeQualityGradeBuckets(records);
+  const avgQualityScore =
+    records.length > 0
+      ? Math.round(
+          records.reduce((sum, r) => sum + computeQualityAssessment(r).overall_score, 0) /
+            records.length,
+        )
+      : 0;
 
   return (
     <div className="space-y-6">
@@ -203,6 +222,87 @@ export function AnalyticsPage() {
                   <Bar dataKey="rotten" name="Rotten" stackId="a" fill="#DC2626" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
+            </div>
+          </div>
+
+          {/* Graphical Quality Overview */}
+          <div className="grid gap-5 lg:grid-cols-12">
+            <div className="rounded-xl border border-[#E2E8E0] bg-white p-6 lg:col-span-7">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-base font-semibold text-[#1F2937]">
+                    Average Quality Index by Produce
+                  </h3>
+                  <p className="text-xs text-[#526058]">
+                    Composite quality score (0–100) per produce type
+                  </p>
+                </div>
+                <span className="font-mono text-xs font-semibold text-[#166534] tabular-nums">
+                  Batch avg: {avgQualityScore}/100
+                </span>
+              </div>
+              <div className="mt-4 h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={produceQuality}
+                    margin={{ top: 8, right: 14, left: -12, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#EDF2EA" vertical={false} />
+                    <XAxis dataKey="produce" tick={{ fontSize: 12, fill: '#526058' }} axisLine={false} tickLine={false} />
+                    <YAxis domain={[0, 100]} tick={{ fontSize: 12, fill: '#526058' }} axisLine={false} tickLine={false} />
+                    <Tooltip
+                      formatter={(val) => [`${val} / 100`, 'Avg Quality Score']}
+                      contentStyle={{ backgroundColor: '#FFFFFF', borderColor: '#E2E8E0', borderRadius: '8px', fontSize: '12px' }}
+                    />
+                    <Bar dataKey="avg_score" name="Quality Score" radius={[4, 4, 0, 0]}>
+                      {produceQuality.map((entry) => (
+                        <Cell
+                          key={entry.produce}
+                          fill={
+                            entry.avg_score >= 82
+                              ? '#22C55E'
+                              : entry.avg_score >= 65
+                                ? '#84CC16'
+                                : entry.avg_score >= 50
+                                  ? '#CA8A04'
+                                  : '#DC2626'
+                          }
+                        />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#E2E8E0] bg-white p-6 lg:col-span-5">
+              <h3 className="font-display text-base font-semibold text-[#1F2937]">
+                Quality Grade Distribution
+              </h3>
+              <p className="text-xs text-[#526058]">
+                Number of inspected items by freshness grade
+              </p>
+              <div className="mt-4 h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={gradeBuckets}
+                    margin={{ top: 8, right: 12, left: -18, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#EDF2EA" vertical={false} />
+                    <XAxis dataKey="grade" tick={{ fontSize: 12, fill: '#526058' }} axisLine={false} tickLine={false} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: '#526058' }} axisLine={false} tickLine={false} />
+                    <Tooltip
+                      formatter={(val) => [val, 'Inspections']}
+                      contentStyle={{ backgroundColor: '#FFFFFF', borderColor: '#E2E8E0', borderRadius: '8px', fontSize: '12px' }}
+                    />
+                    <Bar dataKey="count" name="Items" radius={[4, 4, 0, 0]}>
+                      {gradeBuckets.map((bucket) => (
+                        <Cell key={bucket.grade} fill={bucket.color} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
             </div>
           </div>
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   Camera,
   CameraOff,
@@ -7,6 +7,8 @@ import {
   FlashlightOff,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
+  Smartphone,
   X,
 } from 'lucide-react';
 import { validateImageFile } from '../utils/inspection.ts';
@@ -18,15 +20,25 @@ interface CameraScannerProps {
 }
 
 type FacingMode = 'environment' | 'user';
+type PermissionUiState = 'checking' | 'prompt' | 'granted' | 'denied' | 'unsupported';
+
+interface CameraDeviceOption {
+  deviceId: string;
+  label: string;
+}
 
 export function CameraScanner({ onUseImage, onClose, isSubmitting = false }: CameraScannerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const nativeCaptureRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
+  const [permissionState, setPermissionState] = useState<PermissionUiState>('checking');
   const [facingMode, setFacingMode] = useState<FacingMode>('environment');
-  const [cameraEnabled, setCameraEnabled] = useState(true);
-  const [isLoadingStream, setIsLoadingStream] = useState(true);
+  const [devices, setDevices] = useState<CameraDeviceOption[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
+  const [cameraEnabled, setCameraEnabled] = useState(false);
+  const [isLoadingStream, setIsLoadingStream] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
@@ -47,74 +59,190 @@ export function CameraScanner({ onUseImage, onClose, isSubmitting = false }: Cam
     setTorchSupported(false);
   }, []);
 
-  const startStream = useCallback(
-    async (requestedFacing: FacingMode) => {
-      stopStream();
-      setCameraError(null);
-      setIsLoadingStream(true);
+  const refreshVideoDevices = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const list = await navigator.mediaDevices.enumerateDevices();
+      const videoInputs = list
+        .filter((d) => d.kind === 'videoinput')
+        .map((d, idx) => ({
+          deviceId: d.deviceId,
+          label: d.label || `Camera ${idx + 1}`,
+        }));
+      setDevices(videoInputs);
+    } catch {
+      // Non-fatal; device picker stays hidden
+    }
+  }, []);
 
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setCameraError(
-          'Live camera access is unavailable in this browser context. Please use HTTPS or switch to Upload Image.',
-        );
-        setIsLoadingStream(false);
-        return;
+  const acquireCameraStream = useCallback(
+    async (requestedFacing: FacingMode, deviceId?: string): Promise<MediaStream> => {
+      const candidates: MediaStreamConstraints[] = [];
+      if (deviceId) {
+        candidates.push({
+          video: {
+            deviceId: { exact: deviceId },
+            width: { ideal: 1280 },
+            height: { ideal: 960 },
+          },
+          audio: false,
+        });
       }
-
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
+      candidates.push(
+        {
           video: {
             facingMode: { ideal: requestedFacing },
             width: { ideal: 1280 },
             height: { ideal: 960 },
           },
           audio: false,
-        });
+        },
+        {
+          video: { facingMode: { ideal: requestedFacing } },
+          audio: false,
+        },
+        {
+          video: true,
+          audio: false,
+        },
+      );
 
+      let lastErr: unknown = null;
+      for (const constraints of candidates) {
+        try {
+          return await navigator.mediaDevices.getUserMedia(constraints);
+        } catch (err) {
+          lastErr = err;
+          const name = err instanceof DOMException ? err.name : '';
+          // Stop retrying immediately if user explicitly denied permission or no device exists
+          if (
+            name === 'NotAllowedError' ||
+            name === 'PermissionDeniedError' ||
+            name === 'NotFoundError' ||
+            name === 'DevicesNotFoundError'
+          ) {
+            throw err;
+          }
+        }
+      }
+      throw lastErr;
+    },
+    [],
+  );
+
+  const startStream = useCallback(
+    async (requestedFacing: FacingMode, deviceId?: string) => {
+      stopStream();
+      setCameraError(null);
+      setIsLoadingStream(true);
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setPermissionState('unsupported');
+        setCameraError(
+          'Live browser video streaming is unavailable in this window. Use "Open Device Camera" below to snap a photo directly, or switch to Upload Image.',
+        );
+        setIsLoadingStream(false);
+        return;
+      }
+
+      try {
+        const stream = await acquireCameraStream(requestedFacing, deviceId);
         streamRef.current = stream;
+        setPermissionState('granted');
+        setCameraEnabled(true);
+
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => {});
         }
 
         const videoTrack = stream.getVideoTracks()[0];
-        if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
-          const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & { torch?: boolean };
-          setTorchSupported(Boolean(caps.torch));
+        if (videoTrack) {
+          const settings = typeof videoTrack.getSettings === 'function' ? videoTrack.getSettings() : {};
+          if (settings.deviceId) {
+            setSelectedDeviceId(settings.deviceId);
+          }
+          if (typeof videoTrack.getCapabilities === 'function') {
+            const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & { torch?: boolean };
+            setTorchSupported(Boolean(caps.torch));
+          }
         }
+
+        await refreshVideoDevices();
       } catch (err) {
         const name = err instanceof DOMException ? err.name : '';
         if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          setPermissionState('denied');
           setCameraError(
-            'Camera permission was denied. Allow camera access in your browser settings and retry, or upload a photo instead.',
+            'Camera permission was denied. Click the camera icon in your browser address bar to allow access, then tap Retry—or use Open Device Camera below.',
           );
         } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+          setPermissionState('unsupported');
           setCameraError(
-            'No camera device was found on this computer or phone. Connect a camera or use Upload Image instead.',
+            'No camera device was detected. Connect a webcam, use Open Device Camera on mobile, or switch to Upload Image.',
           );
         } else if (name === 'NotReadableError' || name === 'TrackStartError') {
-          setCameraError('Your camera is currently in use by another application. Close it and try again.');
+          setCameraError(
+            'Your camera is currently in use by another app or tab. Close it and click Retry Camera.',
+          );
         } else {
-          setCameraError('Unable to access the camera right now. Please check permissions or upload an image.');
+          setCameraError(
+            'Unable to start the live camera preview right now. You can retry or use Open Device Camera below.',
+          );
         }
       } finally {
         setIsLoadingStream(false);
       }
     },
-    [stopStream],
+    [acquireCameraStream, refreshVideoDevices, stopStream],
   );
 
-  // Start / stop stream lifecycle
+  // Check current camera permission state on mount without forcing an unexpected silent block
   useEffect(() => {
-    if (cameraEnabled && !capturedUrl) {
-      void startStream(facingMode);
-    } else {
-      stopStream();
+    let active = true;
+    let statusRef: PermissionStatus | null = null;
+
+    async function checkPermission() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        if (active) setPermissionState('unsupported');
+        return;
+      }
+
+      if (navigator.permissions?.query) {
+        try {
+          const status = await navigator.permissions.query({ name: 'camera' as PermissionName });
+          if (!active) return;
+          statusRef = status;
+          setPermissionState(status.state);
+          if (status.state === 'granted') {
+            setCameraEnabled(true);
+            void startStream(facingMode);
+          }
+          status.onchange = () => {
+            if (!active) return;
+            setPermissionState(status.state);
+          };
+          return;
+        } catch {
+          // Permissions API query('camera') is unsupported on Safari/some browsers — show explicit Allow prompt button.
+        }
+      }
+
+      if (active) {
+        setPermissionState('prompt');
+      }
     }
+
+    void checkPermission();
+
     return () => {
+      active = false;
+      if (statusRef) statusRef.onchange = null;
       stopStream();
     };
-  }, [cameraEnabled, facingMode, capturedUrl, startStream, stopStream]);
+    // Intentionally run permission probe once on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Revoke preview URL on unmount / change
   useEffect(() => {
@@ -122,6 +250,21 @@ export function CameraScanner({ onUseImage, onClose, isSubmitting = false }: Cam
       if (capturedUrl) URL.revokeObjectURL(capturedUrl);
     };
   }, [capturedUrl]);
+
+  const handleRequestCamera = () => {
+    setCameraEnabled(true);
+    void startStream(facingMode, selectedDeviceId || undefined);
+  };
+
+  const handleTogglePower = () => {
+    if (cameraEnabled) {
+      setCameraEnabled(false);
+      stopStream();
+    } else {
+      setCameraEnabled(true);
+      void startStream(facingMode, selectedDeviceId || undefined);
+    }
+  };
 
   const handleToggleTorch = async () => {
     const track = streamRef.current?.getVideoTracks()[0];
@@ -138,7 +281,35 @@ export function CameraScanner({ onUseImage, onClose, isSubmitting = false }: Cam
   };
 
   const handleSwitchCamera = () => {
-    setFacingMode((prev) => (prev === 'environment' ? 'user' : 'environment'));
+    const nextFacing: FacingMode = facingMode === 'environment' ? 'user' : 'environment';
+    setFacingMode(nextFacing);
+    setSelectedDeviceId('');
+    if (cameraEnabled) {
+      void startStream(nextFacing);
+    }
+  };
+
+  const handleDeviceSelect = (deviceId: string) => {
+    setSelectedDeviceId(deviceId);
+    if (cameraEnabled) {
+      void startStream(facingMode, deviceId);
+    }
+  };
+
+  const handleNativeCaptureChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setCaptureError(null);
+    const check = validateImageFile(file, file.name || 'camera_capture.jpg');
+    if (!check.valid) {
+      setCaptureError(check.error || 'Unsupported captured image format.');
+      return;
+    }
+    stopStream();
+    if (capturedUrl) URL.revokeObjectURL(capturedUrl);
+    setCapturedUrl(URL.createObjectURL(file));
+    setCapturedFile(file);
   };
 
   const handleCapture = () => {
@@ -187,7 +358,10 @@ export function CameraScanner({ onUseImage, onClose, isSubmitting = false }: Cam
     setCapturedUrl(null);
     setCapturedFile(null);
     setCaptureError(null);
-    setCameraEnabled(true);
+    if (permissionState === 'granted') {
+      setCameraEnabled(true);
+      void startStream(facingMode, selectedDeviceId || undefined);
+    }
   };
 
   const handleClose = () => {
@@ -202,8 +376,27 @@ export function CameraScanner({ onUseImage, onClose, isSubmitting = false }: Cam
     }
   };
 
+  const showPermissionPrompt =
+    !capturedUrl &&
+    !cameraEnabled &&
+    !cameraError &&
+    (permissionState === 'checking' || permissionState === 'prompt' || permissionState === 'unsupported');
+
+  const isLivePreviewVisible = !capturedUrl && cameraEnabled && !cameraError;
+
   return (
-    <div className="overflow-hidden rounded-xl border border-[#E2E8E0] bg-white shadow-sm">
+    <div className="overflow-hidden rounded-xl border border-[#E2E8E0] bg-white">
+      {/* Hidden native device camera input fallback (works reliably on mobile & restricted iframes) */}
+      <input
+        ref={nativeCaptureRef}
+        type="file"
+        accept="image/jpeg,image/png,image/*"
+        capture="environment"
+        onChange={handleNativeCaptureChange}
+        className="hidden"
+        aria-label="Open device camera to take a produce photo"
+      />
+
       {/* Top toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8E0] px-5 py-3.5">
         <div>
@@ -211,16 +404,33 @@ export function CameraScanner({ onUseImage, onClose, isSubmitting = false }: Cam
           <p className="text-xs text-[#526058]">
             {capturedUrl
               ? 'Review captured frame before sending to AI inspection'
-              : `Position produce inside the green frame · ${facingMode === 'environment' ? 'Rear camera' : 'Front camera'}`}
+              : permissionState === 'granted' && cameraEnabled
+                ? `Position produce inside the green frame · ${facingMode === 'environment' ? 'Rear camera' : 'Front camera'}`
+                : 'Grant browser camera access or open your device camera to scan produce'}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          {!capturedUrl && (
+        <div className="flex flex-wrap items-center gap-2">
+          {!capturedUrl && devices.length > 1 && cameraEnabled && (
+            <select
+              value={selectedDeviceId}
+              onChange={(e) => handleDeviceSelect(e.target.value)}
+              aria-label="Select camera device"
+              className="max-w-[160px] rounded-lg border border-[#E2E8E0] bg-white px-2.5 py-1.5 text-xs text-[#1F2937] outline-none focus:border-[#166534]"
+            >
+              {devices.map((d) => (
+                <option key={d.deviceId} value={d.deviceId}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {!capturedUrl && permissionState === 'granted' && (
             <>
               <button
                 type="button"
-                onClick={() => setCameraEnabled((prev) => !prev)}
+                onClick={handleTogglePower}
                 className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#E2E8E0] bg-white px-3 py-1.5 text-xs font-medium text-[#1F2937] transition-colors hover:bg-[#F8FAF7]"
               >
                 {cameraEnabled ? (
@@ -266,6 +476,7 @@ export function CameraScanner({ onUseImage, onClose, isSubmitting = false }: Cam
               )}
             </>
           )}
+
           <button
             type="button"
             onClick={handleClose}
@@ -279,7 +490,7 @@ export function CameraScanner({ onUseImage, onClose, isSubmitting = false }: Cam
       </div>
 
       {/* Viewport */}
-      <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#101A14] sm:aspect-[16/10]">
+      <div className="relative min-h-[340px] w-full overflow-hidden bg-[#101A14] sm:aspect-[16/10]">
         {capturedUrl ? (
           <img
             src={capturedUrl}
@@ -287,44 +498,107 @@ export function CameraScanner({ onUseImage, onClose, isSubmitting = false }: Cam
             referrerPolicy="no-referrer"
             className="h-full w-full object-contain"
           />
-        ) : !cameraEnabled ? (
-          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-white">
-            <CameraOff className="h-10 w-10 text-emerald-300/70" aria-hidden="true" />
-            <p className="font-display text-base font-semibold">Camera is paused</p>
-            <p className="max-w-sm text-xs text-slate-300">
-              Click Turn On to resume the live video stream, or close the scanner to upload a photo.
-            </p>
-            <button
-              type="button"
-              onClick={() => setCameraEnabled(true)}
-              className="mt-1 inline-flex items-center gap-2 rounded-lg bg-[#22C55E] px-4 py-2 text-xs font-semibold text-[#0F2417] transition-colors hover:bg-[#A3E635]"
-            >
-              <Camera className="h-4 w-4" aria-hidden="true" />
-              Turn On Camera
-            </button>
+        ) : showPermissionPrompt ? (
+          <div className="flex h-full flex-col items-center justify-center gap-4 px-6 py-8 text-center text-white">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#22C55E]/20 text-[#A3E635]">
+              <Camera className="h-7 w-7" aria-hidden="true" />
+            </div>
+            <div className="max-w-md space-y-1.5">
+              <p className="font-display text-lg font-semibold">
+                {permissionState === 'unsupported'
+                  ? 'Open your device camera'
+                  : 'Allow camera access to scan produce'}
+              </p>
+              <p className="text-xs leading-relaxed text-emerald-100/80">
+                {permissionState === 'unsupported'
+                  ? 'Live video streaming is unavailable in this browser window, but you can launch your device camera directly to take and inspect a photo.'
+                  : 'FreshVision AI uses your camera only while this scanner is open to capture a photo for freshness, Grad-CAM, and nutrition inspection.'}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              {permissionState !== 'unsupported' && (
+                <button
+                  type="button"
+                  onClick={handleRequestCamera}
+                  disabled={permissionState === 'checking'}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#22C55E] px-5 py-2.5 text-xs font-semibold text-[#0F2417] transition-colors hover:bg-[#A3E635] disabled:opacity-60"
+                >
+                  <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                  <span>{permissionState === 'checking' ? 'Checking access...' : 'Allow Camera Access'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => nativeCaptureRef.current?.click()}
+                className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold transition-colors ${
+                  permissionState === 'unsupported'
+                    ? 'bg-[#22C55E] text-[#0F2417] hover:bg-[#A3E635]'
+                    : 'border border-white/25 text-white hover:bg-white/10'
+                }`}
+              >
+                <Smartphone className="h-4 w-4" aria-hidden="true" />
+                <span>Open Device Camera</span>
+              </button>
+            </div>
           </div>
         ) : cameraError ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-white">
             <div className="flex h-12 w-12 items-center justify-center rounded-full bg-red-500/20 text-red-300">
               <CameraOff className="h-6 w-6" aria-hidden="true" />
             </div>
-            <p className="font-display text-base font-semibold">Camera unavailable</p>
+            <p className="font-display text-base font-semibold">Camera access needed</p>
             <p className="max-w-md text-xs leading-relaxed text-slate-300">{cameraError}</p>
-            <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+            <div className="mt-1 flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
-                onClick={() => void startStream(facingMode)}
+                onClick={handleRequestCamera}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#22C55E] px-4 py-2 text-xs font-semibold text-[#0F2417] transition-colors hover:bg-[#A3E635]"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                Retry Camera
+                <span>Retry Camera Permission</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => nativeCaptureRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/30 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/20"
+              >
+                <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Open Device Camera</span>
               </button>
               <button
                 type="button"
                 onClick={handleClose}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/25 px-4 py-2 text-xs font-medium text-white hover:bg-white/10"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-white/10"
               >
-                Use File Upload Instead
+                <span>Use File Upload</span>
+              </button>
+            </div>
+          </div>
+        ) : !cameraEnabled ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-white">
+            <CameraOff className="h-10 w-10 text-emerald-300/70" aria-hidden="true" />
+            <p className="font-display text-base font-semibold">Camera is paused</p>
+            <p className="max-w-sm text-xs text-slate-300">
+              Click Turn On to resume the live video stream, or open your device camera directly.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleRequestCamera}
+                className="mt-1 inline-flex items-center gap-2 rounded-lg bg-[#22C55E] px-4 py-2 text-xs font-semibold text-[#0F2417] transition-colors hover:bg-[#A3E635]"
+              >
+                <Camera className="h-4 w-4" aria-hidden="true" />
+                <span>Turn On Camera</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => nativeCaptureRef.current?.click()}
+                className="mt-1 inline-flex items-center gap-2 rounded-lg border border-white/25 px-4 py-2 text-xs font-medium text-white hover:bg-white/10"
+              >
+                <Smartphone className="h-4 w-4" aria-hidden="true" />
+                <span>Open Device Camera</span>
               </button>
             </div>
           </div>
@@ -340,18 +614,16 @@ export function CameraScanner({ onUseImage, onClose, isSubmitting = false }: Cam
             {isLoadingStream && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#101A14]/85 text-white">
                 <div className="h-7 w-7 animate-spin rounded-full border-2 border-[#A3E635] border-t-transparent" />
-                <span className="text-xs text-emerald-100">Requesting camera access...</span>
+                <span className="text-xs text-emerald-100">Waiting for browser camera permission...</span>
               </div>
             )}
             {/* Green AI Scanning Frame Overlay */}
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 sm:p-10">
               <div className="fv-scan-track relative h-full w-full max-w-md rounded-xl border border-[#22C55E]/40">
-                {/* Corner brackets */}
                 <span className="absolute left-0 top-0 h-8 w-8 rounded-tl-xl border-l-4 border-t-4 border-[#A3E635]" />
                 <span className="absolute right-0 top-0 h-8 w-8 rounded-tr-xl border-r-4 border-t-4 border-[#A3E635]" />
                 <span className="absolute bottom-0 left-0 h-8 w-8 rounded-bl-xl border-b-4 border-l-4 border-[#A3E635]" />
                 <span className="absolute bottom-0 right-0 h-8 w-8 rounded-br-xl border-b-4 border-r-4 border-[#A3E635]" />
-                {/* Animated compositor-only scan line */}
                 {!isLoadingStream && (
                   <div className="fv-scan-beam">
                     <div className="h-0.5 w-full bg-gradient-to-r from-transparent via-[#A3E635] to-transparent shadow-[0_0_14px_rgba(163,230,53,0.9)]" />
@@ -371,12 +643,14 @@ export function CameraScanner({ onUseImage, onClose, isSubmitting = false }: Cam
         ) : (
           <p className="text-xs text-[#526058]">
             {capturedUrl
-              ? 'Ready to inspect using FreshVision AI backend.'
-              : 'Ensure good lighting and center one fruit or vegetable.'}
+              ? 'Ready to inspect freshness, quality score, Grad-CAM heatmap, and nutrition.'
+              : isLivePreviewVisible
+                ? 'Ensure good lighting and center one fruit or vegetable.'
+                : 'No video leaves your device until you capture and submit a frame.'}
           </p>
         )}
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           {capturedUrl ? (
             <>
               <button
@@ -399,15 +673,25 @@ export function CameraScanner({ onUseImage, onClose, isSubmitting = false }: Cam
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              onClick={handleCapture}
-              disabled={!cameraEnabled || isLoadingStream || Boolean(cameraError)}
-              className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-[#166534] px-5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#14532D] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Camera className="h-4 w-4" aria-hidden="true" />
-              Capture Image
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => nativeCaptureRef.current?.click()}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#D4DDD1] bg-white px-3.5 py-2 text-xs font-medium text-[#166534] transition-colors hover:bg-[#EDF2EA]"
+              >
+                <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+                Device Camera
+              </button>
+              <button
+                type="button"
+                onClick={handleCapture}
+                disabled={!isLivePreviewVisible || isLoadingStream}
+                className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-[#166534] px-5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#14532D] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Camera className="h-4 w-4" aria-hidden="true" />
+                Capture Image
+              </button>
+            </>
           )}
         </div>
       </div>

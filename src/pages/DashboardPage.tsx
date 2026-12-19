@@ -12,7 +12,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowRight, CheckCircle2, AlertCircle, ScanLine } from 'lucide-react';
+import { AlertCircle, ArrowRight, Camera, CheckCircle2, ScanLine } from 'lucide-react';
 import type { AnalyticsSummary } from '../../shared/types.ts';
 import { extractApiError, fetchAnalytics } from '../services/api.ts';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -84,13 +84,22 @@ export function DashboardPage() {
             Quality Inspection Overview
           </h2>
         </div>
-        <Link
-          to="/inspect"
-          className="inline-flex w-fit items-center gap-2 whitespace-nowrap rounded-lg bg-[#166534] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#14532D]"
-        >
-          <ScanLine className="h-4 w-4" aria-hidden="true" />
-          <span>Start New Inspection</span>
-        </Link>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Link
+            to="/inspect?mode=camera"
+            className="inline-flex w-fit items-center gap-2 whitespace-nowrap rounded-lg border border-[#166534]/35 bg-white px-4 py-2.5 text-xs font-semibold text-[#166534] transition-colors hover:bg-green-50"
+          >
+            <Camera className="h-4 w-4" aria-hidden="true" />
+            <span>Open Camera</span>
+          </Link>
+          <Link
+            to="/inspect"
+            className="inline-flex w-fit items-center gap-2 whitespace-nowrap rounded-lg bg-[#166534] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#14532D]"
+          >
+            <ScanLine className="h-4 w-4" aria-hidden="true" />
+            <span>Start New Inspection</span>
+          </Link>
+        </div>
       </div>
 
       {/* 4 KPI Cards */}
@@ -133,6 +142,55 @@ export function DashboardPage() {
           <p className="mt-1 text-xs text-[#526058]">Across all recorded scans</p>
         </div>
       </div>
+
+      {/* Graphical Quality Pass Rate Bar */}
+      {data.total_inspections > 0 && (
+        <div className="rounded-xl border border-[#E2E8E0] bg-white p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-sm font-semibold text-[#1F2937]">
+                Batch Quality Meter
+              </h3>
+              <p className="text-xs text-[#526058]">
+                Visual pass-vs-reject proportion across all {data.total_inspections} inspected items
+              </p>
+            </div>
+            <Link
+              to="/analytics"
+              className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-semibold text-[#166534] hover:underline"
+            >
+              <span>Full Quality Graphs</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+          </div>
+          <div className="mt-3.5 flex h-4 w-full overflow-hidden rounded-full bg-[#EDF2EA]" role="img" aria-label={`Fresh ${data.fresh_percentage.toFixed(1)}%, Rotten ${data.rotten_percentage.toFixed(1)}%`}>
+            {data.fresh_percentage > 0 && (
+              <div
+                className="h-full bg-[#22C55E] transition-all duration-500"
+                style={{ width: `${data.fresh_percentage}%` }}
+                title={`Fresh: ${data.fresh_percentage.toFixed(1)}%`}
+              />
+            )}
+            {data.rotten_percentage > 0 && (
+              <div
+                className="h-full bg-[#DC2626] transition-all duration-500"
+                style={{ width: `${data.rotten_percentage}%` }}
+                title={`Rotten: ${data.rotten_percentage.toFixed(1)}%`}
+              />
+            )}
+          </div>
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-2 font-medium text-[#15803D] tabular-nums">
+              <span className="h-2.5 w-2.5 rounded-sm bg-[#22C55E]" aria-hidden="true" />
+              Fresh · {data.fresh_percentage.toFixed(1)}% ({data.fresh_count})
+            </span>
+            <span className="inline-flex items-center gap-2 font-medium text-[#DC2626] tabular-nums">
+              <span className="h-2.5 w-2.5 rounded-sm bg-[#DC2626]" aria-hidden="true" />
+              Rotten · {data.rotten_percentage.toFixed(1)}% ({data.rotten_count})
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Compact Nutrition Overview Strip */}
       {data.nutrition_summary && data.total_inspections > 0 && (

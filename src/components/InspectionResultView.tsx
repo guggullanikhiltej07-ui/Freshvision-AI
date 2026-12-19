@@ -19,6 +19,7 @@ import { exportInspectionPdfClient } from '../utils/pdf.ts';
 import { normalizeNutritionProfile } from '../../shared/nutrition.ts';
 import { GradCamCanvas } from './GradCamCanvas.tsx';
 import { NutritionPanel } from './NutritionPanel.tsx';
+import { QualityVisualizationPanel } from './QualityVisualizationPanel.tsx';
 
 interface InspectionResultViewProps {
   record: InspectionRecord;
@@ -182,6 +183,9 @@ export function InspectionResultView({
           )}
         </div>
       </div>
+
+      {/* Graphical Quality Score & Multi-Factor Radar */}
+      <QualityVisualizationPanel record={record} />
 
       {/* Side-by-side Original vs Grad-CAM Visualization */}
       <div className="rounded-xl border border-[#E2E8E0] bg-white p-6">

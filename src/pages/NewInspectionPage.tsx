@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   Camera,
@@ -18,12 +19,20 @@ type InputMode = 'upload' | 'camera';
 
 export function NewInspectionPage() {
   const { notify } = useToast();
+  const [searchParams] = useSearchParams();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [mode, setMode] = useState<InputMode>('upload');
+  const initialMode: InputMode = searchParams.get('mode') === 'camera' ? 'camera' : 'upload';
+  const [mode, setMode] = useState<InputMode>(initialMode);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+
+  useEffect(() => {
+    if (searchParams.get('mode') === 'camera') {
+      setMode('camera');
+    }
+  }, [searchParams]);
 
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
